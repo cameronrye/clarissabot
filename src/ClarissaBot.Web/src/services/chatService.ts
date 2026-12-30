@@ -26,6 +26,19 @@ function getApiHeaders(): Record<string, string> {
 }
 
 /**
+ * Get a readable message from an error response (problem+json from the API).
+ */
+async function readErrorMessage(response: Response): Promise<string> {
+  try {
+    const problem = await response.json();
+    const validationErrors = Object.values(problem.errors ?? {}).flat();
+    return String(validationErrors[0] ?? problem.detail ?? problem.title);
+  } catch {
+    return `Something went wrong (HTTP ${response.status}). Please try again later.`;
+  }
+}
+
+/**
  * Parse a single SSE line into an event object.
  */
 function parseSseLine(line: string): StreamEvent | null {
@@ -79,8 +92,7 @@ export async function streamChatMessage(
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || `HTTP ${response.status}`);
+    throw new Error(await readErrorMessage(response));
   }
 
   const reader = response.body?.getReader();

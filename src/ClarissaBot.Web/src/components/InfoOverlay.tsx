@@ -68,11 +68,11 @@ export function InfoOverlay({ isOpen, onClose }: InfoOverlayProps) {
             </ul>
           </div>
           <div className="tech-category">
-            <h4>AI & Cloud</h4>
+            <h4>AI & Hosting</h4>
             <ul>
-              <li>Azure AI Foundry</li>
-              <li>Azure OpenAI Service</li>
-              <li>Azure Identity</li>
+              <li>OpenRouter</li>
+              <li>Podman on a Raspberry Pi 5</li>
+              <li>Cloudflare Tunnel</li>
             </ul>
           </div>
           <div className="tech-category">

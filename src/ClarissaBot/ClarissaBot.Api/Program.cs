@@ -1,5 +1,4 @@
-using Azure.AI.OpenAI;
-using Azure.Identity;
+using System.ClientModel;
 using ClarissaBot.Api.Middleware;
 using ClarissaBot.Api.Models;
 using ClarissaBot.Core.Agent;
@@ -10,6 +9,12 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add optional local configuration (gitignored) for developer-specific settings
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
+
+// Questions are short, so refuse large request bodies early
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 32 * 1024);
+
+// Enforce the validation attributes on request models
+builder.Services.AddValidation();
 
 // Add ProblemDetails service for standardized RFC 7807 error responses
 builder.Services.AddProblemDetails();
@@ -49,72 +54,9 @@ builder.Services.AddCors(options =>
 // Register ClarissaBot services
 builder.Services.AddClarissaBotCore();
 
-// Configure Azure OpenAI
-var endpoint = builder.Configuration["AzureOpenAI:Endpoint"]
-    ?? builder.Configuration["AZURE_OPENAI_ENDPOINT"];
-var deploymentName = builder.Configuration["AzureOpenAI:DeploymentName"] ?? "gpt-4o-mini";
-
-if (string.IsNullOrEmpty(endpoint))
-{
-    throw new InvalidOperationException(
-        "Azure OpenAI endpoint is not configured. " +
-        "Please set 'AzureOpenAI:Endpoint' in appsettings.json or " +
-        "set the 'AZURE_OPENAI_ENDPOINT' environment variable.");
-}
-
-// Configure DefaultAzureCredential with optimized settings for faster auth
-// Exclude credential providers that are slow or not used in this environment
-var credentialOptions = new DefaultAzureCredentialOptions
-{
-    // Keep these enabled (fast, commonly used)
-    ExcludeEnvironmentCredential = false,           // Fast: checks env vars
-    ExcludeManagedIdentityCredential = false,       // Fast in Azure, skipped locally
-    ExcludeAzureCliCredential = false,              // Used for local development
-
-    // Exclude these (slow or not typically used for server apps)
-    ExcludeInteractiveBrowserCredential = true,     // Not applicable for server
-    ExcludeVisualStudioCredential = true,           // Slow, not needed in production
-    ExcludeVisualStudioCodeCredential = true,       // Slow, not needed in production
-    ExcludeAzurePowerShellCredential = true,        // Slow, rarely used
-    ExcludeAzureDeveloperCliCredential = true,      // Slow, rarely used
-    ExcludeWorkloadIdentityCredential = false,      // Keep for Kubernetes scenarios
-};
-
-var openAIClient = new AzureOpenAIClient(
-    new Uri(endpoint),
-    new DefaultAzureCredential(credentialOptions));
-
-var chatClient = openAIClient.GetChatClient(deploymentName);
-builder.Services.AddClarissaAgent(chatClient);
+builder.Services.AddClarissaAgent(ChatClientFactory.Create(builder.Configuration));
 
 var app = builder.Build();
-
-// Pre-warm Azure OpenAI connection in background to eliminate first-request delay
-_ = Task.Run(async () =>
-{
-    try
-    {
-        using var scope = app.Services.CreateScope();
-        var agent = scope.ServiceProvider.GetRequiredService<IClarissaAgent>();
-        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-
-        logger.LogInformation("Pre-warming Azure OpenAI connection...");
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        // Send a minimal request to establish connection and warm up the model
-        await agent.ChatAsync("ping", "warmup-session");
-        agent.ClearConversation("warmup-session");
-
-        sw.Stop();
-        logger.LogInformation("Azure OpenAI connection warmed up in {ElapsedMs}ms", sw.ElapsedMilliseconds);
-    }
-    catch (Exception ex)
-    {
-        // Log but don't fail startup - warmup is optional optimization
-        var logger = app.Services.GetService<ILogger<Program>>();
-        logger?.LogWarning(ex, "Failed to pre-warm Azure OpenAI connection");
-    }
-});
 
 // Add exception handling middleware for production
 if (!app.Environment.IsDevelopment())
@@ -131,6 +73,9 @@ app.UseRateLimiting();
 // API Key authentication (skipped if no API_KEY configured in development)
 app.UseApiKeyAuthentication();
 
+// Daily cap on questions, because every question costs money
+app.UseDailyLimit();
+
 // Health check endpoint
 app.MapGet("/api/health", () => Results.Ok(new
 {
@@ -146,6 +91,7 @@ app.MapPost("/api/chat/stream", async (
     IClarissaAgent agent,
     HttpContext httpContext,
     IHostEnvironment environment,
+    ILogger<Program> logger,
     CancellationToken cancellationToken) =>
 {
     try
@@ -173,11 +119,17 @@ app.MapPost("/api/chat/stream", async (
         await WriteUsageEvent(httpContext.Response, duration, cancellationToken);
         await WriteDoneEvent(httpContext.Response, cancellationToken);
     }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+        // The visitor closed the page or pressed Stop
+    }
     catch (Exception ex)
     {
+        logger.LogError(ex, "Streaming chat request failed");
+
         var errorResponse = ErrorResponseFactory.CreateFromException(
             ex,
-            500,
+            GetStatusCode(ex),
             environment.IsDevelopment());
 
         await WriteErrorEvent(
@@ -193,6 +145,7 @@ app.MapPost("/api/chat", async (
     ChatRequest request,
     IClarissaAgent agent,
     IHostEnvironment environment,
+    ILogger<Program> logger,
     CancellationToken cancellationToken) =>
 {
     try
@@ -208,9 +161,11 @@ app.MapPost("/api/chat", async (
     }
     catch (Exception ex)
     {
+        logger.LogError(ex, "Chat request failed");
+
         var errorResponse = ErrorResponseFactory.CreateFromException(
             ex,
-            500,
+            GetStatusCode(ex),
             environment.IsDevelopment());
 
         return Results.Problem(
@@ -232,6 +187,10 @@ app.MapDelete("/api/chat/{conversationId}", (
 .WithName("ClearConversation");
 
 app.Run();
+
+// The provider answers 402 when the API key has used up its spending limit
+static int GetStatusCode(Exception ex)
+    => ex is ClientResultException { Status: 402 } ? StatusCodes.Status402PaymentRequired : StatusCodes.Status500InternalServerError;
 
 // SSE Helper Methods
 static async Task WriteConversationIdEvent(HttpResponse response, string conversationId, CancellationToken ct)

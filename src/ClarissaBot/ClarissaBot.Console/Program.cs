@@ -1,6 +1,4 @@
-﻿using Azure.AI.OpenAI;
-using Azure.Identity;
-using ClarissaBot.Core.Agent;
+﻿using ClarissaBot.Core.Agent;
 using ClarissaBot.Core.Extensions;
 using ClarissaBot.Core.Tools;
 using Microsoft.Extensions.Configuration;
@@ -26,20 +24,12 @@ services.AddLogging(builder =>
 
 services.AddClarissaBotCore();
 
-// Check for Azure AI configuration
-var projectEndpoint = configuration["AzureAI:ProjectEndpoint"];
-var modelDeployment = configuration["AzureAI:ModelDeploymentName"] ?? "gpt-4o";
-var useAiAgent = !string.IsNullOrEmpty(projectEndpoint);
+// Chat needs an API key; without one, only the lookup commands work
+var useAiAgent = ChatClientFactory.IsConfigured(configuration);
 
 if (useAiAgent)
 {
-    // Configure Azure OpenAI client with DefaultAzureCredential
-    var openAIClient = new AzureOpenAIClient(
-        new Uri(projectEndpoint!),
-        new DefaultAzureCredential());
-
-    var chatClient = openAIClient.GetChatClient(modelDeployment);
-    services.AddClarissaAgent(chatClient);
+    services.AddClarissaAgent(ChatClientFactory.Create(configuration));
 }
 
 var serviceProvider = services.BuildServiceProvider();

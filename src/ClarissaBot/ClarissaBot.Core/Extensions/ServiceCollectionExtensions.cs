@@ -74,10 +74,10 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Adds the Clarissa agent with Azure OpenAI integration.
+    /// Adds the Clarissa agent.
     /// </summary>
     /// <param name="services">The service collection</param>
-    /// <param name="chatClient">The Azure OpenAI chat client</param>
+    /// <param name="chatClient">The chat client for the AI provider</param>
     /// <returns>The service collection for chaining</returns>
     public static IServiceCollection AddClarissaAgent(this IServiceCollection services, ChatClient chatClient)
     {

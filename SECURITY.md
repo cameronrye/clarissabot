@@ -31,8 +31,8 @@ If you discover a security vulnerability in ClarissaBot, please report it respon
 
 When deploying ClarissaBot:
 
-1. **Never commit secrets** - Use environment variables or Azure Key Vault
-2. **Use managed identity** - The app uses `DefaultAzureCredential` for Azure OpenAI authentication
+1. **Never commit secrets** - Use environment variables or `appsettings.Local.json`
+2. **Limit the AI key** - Use a separate provider key with a spending limit
 3. **Keep dependencies updated** - Dependabot is configured to monitor for updates
 4. **Review CORS settings** - Ensure API CORS is configured for your domain only
 5. **Use HTTPS** - Always deploy with TLS enabled

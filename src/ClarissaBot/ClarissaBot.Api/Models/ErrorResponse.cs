@@ -74,6 +74,7 @@ public static class ErrorResponseFactory
         {
             400 => "Invalid Request",
             401 => "Unauthorized",
+            402 => "Demo Budget Used Up",
             403 => "Access Denied",
             404 => "Not Found",
             429 => "Too Many Requests",
@@ -86,6 +87,7 @@ public static class ErrorResponseFactory
         {
             400 => "The request contains invalid data. Please check your input and try again.",
             401 => "Authentication is required to access this resource.",
+            402 => "This demo has used up its budget for now. Please try again later.",
             403 => "You don't have permission to perform this action.",
             404 => "The requested resource was not found.",
             429 => "You've made too many requests. Please wait a moment and try again.",

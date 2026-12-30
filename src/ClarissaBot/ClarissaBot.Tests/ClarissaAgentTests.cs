@@ -1,11 +1,13 @@
 namespace ClarissaBot.Tests;
 
+using System.ClientModel;
 using ClarissaBot.Core.Agent;
 using ClarissaBot.Core.Services;
 using ClarissaBot.Core.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
+using OpenAI;
 using OpenAI.Chat;
 
 /// <summary>
@@ -118,7 +120,7 @@ public class ClarissaAgentTests : IDisposable
     private ClarissaAgent CreateAgentWithMockClient(bool useNullConfig = false)
     {
         // Create a minimal mock ChatClient
-        // Note: ChatClient is from the Azure OpenAI SDK and has limited testability
+        // Note: ChatClient is from the OpenAI SDK and has limited testability
         // For true mocking, we'd need to abstract IChatClient interface
         var mockChatClient = CreateMockChatClient();
 
@@ -131,17 +133,12 @@ public class ClarissaAgentTests : IDisposable
 
     private static ChatClient CreateMockChatClient()
     {
-        // The Azure OpenAI ChatClient requires actual credentials
-        // For unit tests, we test what we can without real API calls
-        // Integration tests should cover actual chat completion scenarios
-        
-        // This creates a client that will fail if actually called
-        // but allows us to test initialization and non-API code paths
-        var mockClient = new Azure.AI.OpenAI.AzureOpenAIClient(
-            new Uri("https://test.openai.azure.com"),
-            new Azure.AzureKeyCredential("test-key"));
-        
-        return mockClient.GetChatClient("test-deployment");
+        // This client fails if it is actually called, but it allows testing
+        // initialization and the code paths that do not reach the provider
+        return new ChatClient(
+            model: "test-model",
+            credential: new ApiKeyCredential("test-key"),
+            options: new OpenAIClientOptions { Endpoint = new Uri("https://ai.example.test/v1") });
     }
 
     #endregion

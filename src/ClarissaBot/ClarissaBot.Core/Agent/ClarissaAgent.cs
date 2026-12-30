@@ -5,7 +5,6 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using Azure.AI.OpenAI;
 using ClarissaBot.Core.Models;
 using ClarissaBot.Core.Tools;
 using Microsoft.Extensions.Configuration;
@@ -197,7 +196,7 @@ public static class ModelNameNormalizer
 }
 
 /// <summary>
-/// Clarissa AI agent implementation using Azure OpenAI with function calling.
+/// Clarissa AI agent implementation using function calling.
 /// Includes automatic conversation cleanup to prevent memory leaks.
 /// </summary>
 public class ClarissaAgent : IClarissaAgent, IDisposable
@@ -211,14 +210,14 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
     private readonly TimeSpan _maxIdleTime;
     private readonly int _maxConversations;
     private readonly int _maxMessagesPerConversation;
+    private readonly int _maxOutputTokens;
     private bool _disposed;
 
     private const int MaxRetries = 3;
     private const int MaxToolIterations = 10;
     private const int MaxEvictedTracking = 1000;
 
-    // Static cached values to avoid recreation on each request
-    private static readonly string CachedSystemInstructions = AgentInstructions.GetInstructions();
+    // Static cached value to avoid recreation on each request
     private static readonly IReadOnlyList<ChatTool> CachedToolDefinitions = CreateToolDefinitions();
 
     /// <summary>
@@ -271,6 +270,7 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
         var cleanupIntervalMinutes = configuration?.GetValue("Conversations:CleanupIntervalMinutes", 5) ?? 5;
         _maxConversations = configuration?.GetValue("Conversations:MaxConversations", 10000) ?? 10000;
         _maxMessagesPerConversation = configuration?.GetValue("Conversations:MaxMessagesPerConversation", 100) ?? 100;
+        _maxOutputTokens = configuration?.GetValue("Conversations:MaxOutputTokens", 1200) ?? 1200;
         _maxIdleTime = TimeSpan.FromMinutes(maxIdleMinutes);
 
         // Start cleanup timer
@@ -647,7 +647,7 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
         }
 
         var entry = _conversations.GetOrAdd(conversationId, _ =>
-            new ConversationEntry([new SystemChatMessage(CachedSystemInstructions)]));
+            new ConversationEntry([new SystemChatMessage(AgentInstructions.GetInstructions())]));
 
         entry.LastAccessedUtc = DateTime.UtcNow;
 
@@ -666,46 +666,41 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
     /// </summary>
     private void TrimMessagesIfNeeded(ConversationEntry entry)
     {
-        var messages = entry.Messages;
-        if (messages.Count <= _maxMessagesPerConversation)
-            return;
-
-        // Calculate how many messages to remove (keep 75% of max)
-        var targetCount = (int)(_maxMessagesPerConversation * 0.75);
-        var removeCount = messages.Count - targetCount;
-
-        if (removeCount <= 0)
-            return;
-
-        // Find first non-system message index
-        var firstUserMessageIndex = 0;
-        for (var i = 0; i < messages.Count; i++)
+        var removedCount = TrimOldestTurns(entry.Messages, _maxMessagesPerConversation);
+        if (removedCount > 0)
         {
-            if (messages[i] is not SystemChatMessage)
-            {
-                firstUserMessageIndex = i;
-                break;
-            }
+            _logger.LogInformation(
+                "[Message Trim] Removed {Count} old messages from conversation, {Remaining} remaining",
+                removedCount, entry.Messages.Count);
+        }
+    }
+
+    /// <summary>
+    /// Removes the oldest turns once there are more than <paramref name="maxMessages"/> messages, and
+    /// returns how many messages were removed. Only whole turns go: the API rejects a conversation
+    /// in which a tool result has lost the tool call it answers.
+    /// </summary>
+    internal static int TrimOldestTurns(List<ChatMessage> messages, int maxMessages)
+    {
+        if (messages.Count <= maxMessages)
+            return 0;
+
+        var firstTurn = messages.FindIndex(m => m is UserChatMessage);
+        if (firstTurn < 0)
+            return 0;
+
+        // Keep about 75% of the maximum, starting at a user message
+        var removeCount = messages.Count - (int)(maxMessages * 0.75);
+        var keepFrom = messages.FindIndex(
+            Math.Min(firstTurn + removeCount, messages.Count),
+            m => m is UserChatMessage);
+        if (keepFrom < 0)
+        {
+            keepFrom = messages.FindLastIndex(m => m is UserChatMessage);
         }
 
-        // Remove oldest non-system messages
-        var removedCount = 0;
-        for (var i = firstUserMessageIndex; i < messages.Count && removedCount < removeCount; )
-        {
-            // Don't remove tool messages without their corresponding assistant message
-            if (messages[i] is ToolChatMessage)
-            {
-                i++;
-                continue;
-            }
-
-            messages.RemoveAt(i);
-            removedCount++;
-        }
-
-        _logger.LogInformation(
-            "[Message Trim] Removed {Count} old messages from conversation, {Remaining} remaining",
-            removedCount, messages.Count);
+        messages.RemoveRange(firstTurn, keepFrom - firstTurn);
+        return keepFrom - firstTurn;
     }
 
     /// <summary>
@@ -798,9 +793,9 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static ChatCompletionOptions CreateChatOptions()
+    private ChatCompletionOptions CreateChatOptions()
     {
-        var options = new ChatCompletionOptions();
+        var options = new ChatCompletionOptions { MaxOutputTokenCount = _maxOutputTokens };
         foreach (var tool in CachedToolDefinitions)
         {
             options.Tools.Add(tool);
@@ -881,6 +876,7 @@ public class ClarissaAgent : IClarissaAgent, IDisposable
                 return;
 
             if (root.TryGetProperty("year", out var yearProp) &&
+                yearProp.ValueKind == JsonValueKind.Number &&
                 root.TryGetProperty("make", out var makeProp) &&
                 root.TryGetProperty("model", out var modelProp))
             {

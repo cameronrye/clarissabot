@@ -45,7 +45,7 @@ public class RateLimitingMiddleware
             return;
         }
 
-        var clientId = GetClientIdentifier(context);
+        var clientId = ClientIdentifier.Get(context);
         var entry = _clients.GetOrAdd(clientId, _ => new RateLimitEntry());
 
         lock (entry)
@@ -98,19 +98,6 @@ public class RateLimitingMiddleware
         }
 
         await _next(context);
-    }
-
-    private static string GetClientIdentifier(HttpContext context)
-    {
-        // Use X-Forwarded-For if behind a proxy, otherwise use remote IP
-        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-        if (!string.IsNullOrEmpty(forwardedFor))
-        {
-            // Take the first IP (original client)
-            return forwardedFor.Split(',')[0].Trim();
-        }
-
-        return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
     }
 
     private void CleanupOldEntries(object? state)

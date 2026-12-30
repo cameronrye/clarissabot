@@ -44,29 +44,23 @@ data/
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (or use the included `global.json`)
 - [Node.js 22+](https://nodejs.org/)
-- Azure subscription with Azure OpenAI access
-- Azure CLI authenticated (`az login`)
+- An API key for [OpenRouter](https://openrouter.ai/) or another provider with an OpenAI-compatible API
 
 ## Configuration
 
-### Backend
+Settings go in `src/ClarissaBot/ClarissaBot.Api/appsettings.Local.json` (not committed) or in environment variables:
 
-Create or update `src/ClarissaBot/ClarissaBot.Api/appsettings.json`:
+| Setting | Environment variable | Default |
+|---------|----------------------|---------|
+| `OpenAI:ApiKey` | `OpenAI__ApiKey` | required |
+| `OpenAI:BaseUrl` | `OpenAI__BaseUrl` | `https://openrouter.ai/api/v1` |
+| `OpenAI:Model` | `OpenAI__Model` | `openai/gpt-4.1-mini` |
+| `ApiKey` | `API_KEY` | required outside development; the web container sends it to the API |
+| `RateLimiting:PermitLimit` / `WindowSeconds` | `RateLimiting__PermitLimit` / `__WindowSeconds` | 10 requests per 60 seconds per visitor |
+| `DailyLimit:PerClient` / `Total` | `DailyLimit__PerClient` / `__Total` | 60 / 300 questions per UTC day |
+| `Conversations:MaxOutputTokens` | `Conversations__MaxOutputTokens` | 1200 |
 
-```json
-{
-  "AzureOpenAI": {
-    "Endpoint": "https://your-resource.openai.azure.com/",
-    "DeploymentName": "gpt-4o-mini"
-  }
-}
-```
-
-Or set environment variables:
-
-- `AZURE_OPENAI_ENDPOINT` - Your Azure OpenAI endpoint URL
-
-The API uses `DefaultAzureCredential` for authentication, so ensure you're logged in via Azure CLI.
+Give the API key a spending limit at the provider. The daily limits are kept in memory, so a restart resets them.
 
 ## Running Locally
 
@@ -109,13 +103,13 @@ The frontend runs at `http://localhost:5173`
 
 ## NHTSA Tools
 
-The agent uses Azure OpenAI function calling with the following tools:
+The agent uses function calling with the following tools:
 
 - `check_recalls` - Get recalls by vehicle year/make/model
 - `get_complaints` - Get consumer complaints
 - `get_safety_rating` - Get NCAP safety ratings
 - `decode_vin` - Decode VIN to get vehicle details
-- `check_investigations` - Check active NHTSA safety investigations
+- `check_investigations` - Check open NHTSA safety investigations
 
 ## Running Tests
 
@@ -123,6 +117,20 @@ The agent uses Azure OpenAI function calling with the following tools:
 cd src/ClarissaBot
 dotnet test
 ```
+
+## Deployment
+
+[bot.clarissa.run](https://bot.clarissa.run) runs as two containers in one Podman pod, behind Caddy and a Cloudflare Tunnel:
+
+```bash
+podman build --format docker -t clarissabot_api -f src/ClarissaBot/ClarissaBot.Api/Dockerfile src/ClarissaBot
+podman build --format docker -t clarissabot_web src/ClarissaBot.Web
+```
+
+- The web container listens on port 8080 and forwards `/api` to `API_URL` (default `http://127.0.0.1:5080`), adding `API_KEY`.
+- The API listens on `ASPNETCORE_URLS` and needs the same `API_KEY`. Do not publish its port.
+- Visitors are told apart by the `CF-Connecting-IP` header, so only accept traffic that comes through Cloudflare.
+- Both containers run without root and with a read-only file system. The web container needs a writable `/tmp` and `/etc/nginx/conf.d`.
 
 ## Fine-Tuning (RFT)
 

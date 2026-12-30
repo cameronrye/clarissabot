@@ -56,6 +56,7 @@ export function ChatInput({ onSend, disabled, isStreaming, onCancel }: ChatInput
         placeholder={isMobile ? "Ask about vehicle safety..." : "Ask about vehicle recalls, safety ratings, or complaints..."}
         disabled={disabled}
         rows={1}
+        maxLength={2000}
       />
       <div className="chat-input-actions">
         {isStreaming ? (
