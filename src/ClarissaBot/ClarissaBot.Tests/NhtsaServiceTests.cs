@@ -113,7 +113,7 @@ public class NhtsaServiceTests
     }
 
     [Fact]
-    public async Task GetRecallsAsync_ReturnsEmptyResponse_WhenApiThrowsException()
+    public async Task GetRecallsAsync_Throws_WhenApiIsUnavailable()
     {
         // Arrange - create a client that will throw
         var mockHandler = new Mock<HttpMessageHandler>();
@@ -127,13 +127,74 @@ public class NhtsaServiceTests
         var httpClient = new HttpClient(mockHandler.Object);
         var service = new NhtsaService(httpClient, _memoryCache, _mockLogger.Object);
 
-        // Act
-        var result = await service.GetRecallsAsync("Test", "Car", 2020);
-
-        // Assert
-        Assert.Equal(0, result.Count);
-        Assert.NotNull(result.Results);
-        Assert.Empty(result.Results);
+        // Act & Assert - an outage must not look like "no recalls"
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.GetRecallsAsync("Test", "Car", 2020));
     }
+
+    [Fact]
+    public async Task GetRecallsAsync_Throws_WhenApiReturnsServerError()
+    {
+        var service = CreateService("oops", HttpStatusCode.ServiceUnavailable);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.GetRecallsAsync("Test", "Car", 2020));
+    }
+
+    [Fact]
+    public async Task GetRecallsAsync_ReturnsEmptyList_WhenVehicleIsUnknown()
+    {
+        // NHTSA answers 400 with an empty list for vehicles it does not know
+        var service = CreateService("""{"Count":0,"Message":"Results returned successfully","results":[]}""", HttpStatusCode.BadRequest);
+
+        var result = await service.GetRecallsAsync("Ford", "Notamodel", 2020);
+
+        Assert.Equal(0, result.Count);
+    }
+
+    [Fact]
+    public async Task DecodeVinAsync_ReadsVehicleDetails()
+    {
+        var service = CreateService("""
+            {"Count":3,"Results":[
+              {"Value":"HONDA","ValueId":"474","Variable":"Make","VariableId":26},
+              {"Value":"Accord","ValueId":"1861","Variable":"Model","VariableId":28},
+              {"Value":"2003","ValueId":"","Variable":"Model Year","VariableId":29}]}
+            """);
+
+        var result = await service.DecodeVinAsync("1HGCM82633A004352");
+
+        Assert.NotNull(result);
+        Assert.Equal(("HONDA", "Accord", 2003), (result.Make, result.Model, result.Year));
+    }
+
+    [Fact]
+    public async Task GetInvestigationsAsync_ReturnsOpenInvestigationsOnce()
+    {
+        // One entry per trim, each with the same investigations
+        const string trim = """
+            {"safetyIssues":{"investigations":[
+              {"nhtsaActionNumber":"PE26001","subject":"Older","dateOpened":"2026-01-05T00:00:00Z","dateClosed":null},
+              {"nhtsaActionNumber":"PE20001","subject":"Closed","dateOpened":"2020-01-05T00:00:00Z","dateClosed":"2021-01-05T00:00:00Z"},
+              {"nhtsaActionNumber":"EA26008","subject":"Newer","dateOpened":"2026-12-28T00:00:00Z","dateClosed":null}]}}
+            """;
+        var service = CreateService($$"""{"results":[{{trim}},{{trim}}]}""");
+
+        var result = await service.GetInvestigationsAsync("Tesla", "Model 3", 2021);
+
+        Assert.True(result.VehicleFound);
+        Assert.Equal(["EA26008", "PE26001"], result.Results.Select(i => i.ActionNumber));
+    }
+
+    [Fact]
+    public async Task GetInvestigationsAsync_SaysSo_WhenVehicleIsNotListed()
+    {
+        var service = CreateService("""{"results":[]}""");
+
+        var result = await service.GetInvestigationsAsync("Ford", "F-150", 2021);
+
+        Assert.False(result.VehicleFound);
+    }
+
+    private NhtsaService CreateService(string responseContent, HttpStatusCode statusCode = HttpStatusCode.OK)
+        => new(CreateMockHttpClient(responseContent, statusCode), _memoryCache, _mockLogger.Object);
 }
 

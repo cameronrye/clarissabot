@@ -1,6 +1,8 @@
 namespace ClarissaBot.Core.Tools;
 
+using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ClarissaBot.Core.Services;
 
 /// <summary>
@@ -43,7 +45,7 @@ public class NhtsaTools
             found = true,
             count = recalls.Count,
             recalls = recallSummaries,
-            nhtsaLink = $"https://www.nhtsa.gov/vehicle/{year}/{make}/{model}#recalls"
+            nhtsaLink = GetNhtsaLink(make, model, year, "#recalls")
         });
     }
 
@@ -76,7 +78,7 @@ public class NhtsaTools
             found = true,
             count = complaints.Count,
             complaints = topComplaints,
-            nhtsaLink = $"https://www.nhtsa.gov/vehicle/{year}/{make}/{model}#complaints"
+            nhtsaLink = GetNhtsaLink(make, model, year, "#complaints")
         });
     }
 
@@ -106,7 +108,7 @@ public class NhtsaTools
             rolloverRating = rating.RolloverRating,
             forwardCollisionWarning = rating.ForwardCollisionWarning,
             laneDepartureWarning = rating.LaneDepartureWarning,
-            nhtsaLink = $"https://www.nhtsa.gov/vehicle/{year}/{make}/{model}"
+            nhtsaLink = GetNhtsaLink(make, model, year)
         });
     }
 
@@ -117,7 +119,7 @@ public class NhtsaTools
     {
         var vehicle = await _nhtsaService.DecodeVinAsync(vin);
 
-        if (vehicle == null || vehicle.ErrorCode == "INVALID_VIN" || vehicle.ErrorCode == "NOT_FOUND")
+        if (vehicle?.Make is null)
         {
             return JsonSerializer.Serialize(new
             {
@@ -153,21 +155,32 @@ public class NhtsaTools
     {
         var investigations = await _nhtsaService.GetInvestigationsAsync(make, model, year);
 
+        if (!investigations.VehicleFound)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                found = false,
+                message = $"Could not check investigations: NHTSA has no vehicle listed as exactly '{year} {make} {model}'. " +
+                    "It may be listed under a longer name. This does not mean that there are none.",
+                nhtsaLink = "https://www.nhtsa.gov/recalls"
+            });
+        }
+
         if (investigations.Count == 0)
         {
             return JsonSerializer.Serialize(new
             {
                 found = false,
-                message = $"No active investigations found for {year} {make} {model}."
+                message = $"No open investigations found for {year} {make} {model}."
             });
         }
 
-        var investigationSummaries = investigations.Results?.Take(5).Select(i => new
+        var investigationSummaries = investigations.Results.Take(5).Select(i => new
         {
-            campaignNumber = i.CampaignNumber,
-            component = i.ComponentName,
+            actionNumber = i.ActionNumber,
             subject = i.Subject,
-            summary = i.Summary?.Length > 200 ? i.Summary[..200] + "..." : i.Summary
+            dateOpened = i.DateOpened?.Split('T')[0],
+            summary = ToPlainText(i.Summary, 200)
         }).ToList();
 
         return JsonSerializer.Serialize(new
@@ -175,8 +188,22 @@ public class NhtsaTools
             found = true,
             count = investigations.Count,
             investigations = investigationSummaries,
-            nhtsaLink = $"https://www.nhtsa.gov/vehicle/{year}/{make}/{model}#investigations"
+            nhtsaLink = GetNhtsaLink(make, model, year, "#investigations")
         });
     }
-}
 
+    private static string GetNhtsaLink(string make, string model, int year, string section = "")
+        => $"https://www.nhtsa.gov/vehicle/{year}/{Uri.EscapeDataString(make)}/{Uri.EscapeDataString(model)}{section}";
+
+    private static string? ToPlainText(string? html, int maxLength)
+    {
+        if (html is null)
+        {
+            return null;
+        }
+
+        var text = WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]*>", " "));
+        text = Regex.Replace(text, @"\s+", " ").Trim();
+        return text.Length > maxLength ? text[..maxLength] + "..." : text;
+    }
+}

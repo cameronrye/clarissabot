@@ -1,5 +1,6 @@
 namespace ClarissaBot.Core.Services;
 
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Web;
@@ -21,6 +22,8 @@ public class NhtsaService : INhtsaService
     private static readonly TimeSpan SafetyRatingCacheTtl = TimeSpan.FromHours(24);
     private static readonly TimeSpan VinCacheTtl = TimeSpan.FromDays(30); // VINs don't change
     private static readonly TimeSpan InvestigationCacheTtl = TimeSpan.FromHours(6);
+
+    private const int MaxCachedComplaints = 20;
 
     private readonly HttpClient _httpClient;
     private readonly IMemoryCache _cache;
@@ -70,19 +73,11 @@ public class NhtsaService : INhtsaService
 
         _logger.LogInformation("Fetching recalls for {Year} {Make} {Model}", year, make, model);
 
-        try
-        {
-            var response = await _httpClient.GetFromJsonAsync<RecallResponse>(url, _jsonOptions, cancellationToken);
-            var result = response ?? new RecallResponse { Count = 0, Results = [] };
+        var response = await GetAsync<RecallResponse>(url, cancellationToken);
+        var result = response ?? new RecallResponse { Count = 0, Results = [] };
 
-            _cache.Set(cacheKey, result, RecallCacheTtl);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching recalls for {Year} {Make} {Model}", year, make, model);
-            return new RecallResponse { Count = 0, Results = [] };
-        }
+        _cache.Set(cacheKey, result, RecallCacheTtl);
+        return result;
     }
 
     /// <inheritdoc />
@@ -102,19 +97,14 @@ public class NhtsaService : INhtsaService
 
         _logger.LogInformation("Fetching complaints for {Year} {Make} {Model}", year, make, model);
 
-        try
-        {
-            var response = await _httpClient.GetFromJsonAsync<ComplaintResponse>(url, _jsonOptions, cancellationToken);
-            var result = response ?? new ComplaintResponse { Count = 0, Results = [] };
+        var response = await GetAsync<ComplaintResponse>(url, cancellationToken);
+        var result = response ?? new ComplaintResponse { Count = 0, Results = [] };
 
-            _cache.Set(cacheKey, result, ComplaintCacheTtl);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching complaints for {Year} {Make} {Model}", year, make, model);
-            return new ComplaintResponse { Count = 0, Results = [] };
-        }
+        // Popular vehicles have thousands of complaints, but only the first few are shown
+        result = result with { Results = result.Results?.Take(MaxCachedComplaints).ToList() };
+
+        _cache.Set(cacheKey, result, ComplaintCacheTtl);
+        return result;
     }
 
     /// <inheritdoc />
@@ -134,34 +124,26 @@ public class NhtsaService : INhtsaService
 
         _logger.LogInformation("Fetching safety ratings for {Year} {Make} {Model}", year, make, model);
 
-        try
+        // First, get the vehicle list to find the VehicleId
+        var lookupResponse = await GetAsync<SafetyRatingLookupResponse>(url, cancellationToken);
+
+        if (lookupResponse?.Results is not { Count: > 0 })
         {
-            // First, get the vehicle list to find the VehicleId
-            var lookupResponse = await _httpClient.GetFromJsonAsync<SafetyRatingLookupResponse>(url, _jsonOptions, cancellationToken);
-
-            if (lookupResponse?.Results is not { Count: > 0 })
-            {
-                _logger.LogWarning("No safety rating found for {Year} {Make} {Model}", year, make, model);
-                // Cache null result to avoid repeated lookups for unknown vehicles
-                _cache.Set(cacheKey, (SafetyRating?)null, SafetyRatingCacheTtl);
-                return null;
-            }
-
-            // Get the first vehicle's detailed rating
-            var vehicleId = lookupResponse.Results[0].VehicleId;
-            var detailUrl = $"{BaseUrl}/SafetyRatings/VehicleId/{vehicleId}";
-
-            var detailResponse = await _httpClient.GetFromJsonAsync<SafetyRatingDetailResponse>(detailUrl, _jsonOptions, cancellationToken);
-            var result = detailResponse?.Results?.FirstOrDefault();
-
-            _cache.Set(cacheKey, result, SafetyRatingCacheTtl);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching safety rating for {Year} {Make} {Model}", year, make, model);
+            _logger.LogWarning("No safety rating found for {Year} {Make} {Model}", year, make, model);
+            // Cache null result to avoid repeated lookups for unknown vehicles
+            _cache.Set(cacheKey, (SafetyRating?)null, SafetyRatingCacheTtl);
             return null;
         }
+
+        // Get the first vehicle's detailed rating
+        var vehicleId = lookupResponse.Results[0].VehicleId;
+        var detailUrl = $"{BaseUrl}/SafetyRatings/VehicleId/{vehicleId}";
+
+        var detailResponse = await GetAsync<SafetyRatingDetailResponse>(detailUrl, cancellationToken);
+        var result = detailResponse?.Results?.FirstOrDefault();
+
+        _cache.Set(cacheKey, result, SafetyRatingCacheTtl);
+        return result;
     }
 
     /// <inheritdoc />
@@ -185,47 +167,39 @@ public class NhtsaService : INhtsaService
             return cached;
         }
 
-        var url = $"{VpicBaseUrl}/vehicles/DecodeVinValues/{Uri.EscapeDataString(vin)}?format=json";
+        var url = $"{VpicBaseUrl}/vehicles/DecodeVin/{Uri.EscapeDataString(vin)}?format=json";
 
         _logger.LogInformation("Decoding VIN: {Vin}", vin);
 
-        try
+        var response = await GetAsync<VinDecodeResponse>(url, cancellationToken);
+
+        if (response?.Results is not { Count: > 0 })
         {
-            var response = await _httpClient.GetFromJsonAsync<VinDecodeResponse>(url, _jsonOptions, cancellationToken);
-
-            if (response?.Results is not { Count: > 0 })
-            {
-                return new VehicleInfo { Vin = vin, ErrorCode = "NOT_FOUND", ErrorText = "Could not decode VIN" };
-            }
-
-            var results = response.Results;
-            var result = new VehicleInfo
-            {
-                Vin = vin,
-                Year = ParseInt(GetValue(results, "Model Year")),
-                Make = GetValue(results, "Make"),
-                Model = GetValue(results, "Model"),
-                Trim = GetValue(results, "Trim"),
-                VehicleType = GetValue(results, "Vehicle Type"),
-                BodyClass = GetValue(results, "Body Class"),
-                DriveType = GetValue(results, "Drive Type"),
-                FuelType = GetValue(results, "Fuel Type - Primary"),
-                EngineSize = GetValue(results, "Displacement (L)"),
-                EngineCylinders = GetValue(results, "Engine Number of Cylinders"),
-                TransmissionStyle = GetValue(results, "Transmission Style"),
-                PlantCountry = GetValue(results, "Plant Country"),
-                ErrorCode = GetValue(results, "Error Code"),
-                ErrorText = GetValue(results, "Error Text")
-            };
-
-            _cache.Set(cacheKey, result, VinCacheTtl);
-            return result;
+            return new VehicleInfo { Vin = vin, ErrorCode = "NOT_FOUND", ErrorText = "Could not decode VIN" };
         }
-        catch (Exception ex)
+
+        var results = response.Results;
+        var result = new VehicleInfo
         {
-            _logger.LogError(ex, "Error decoding VIN: {Vin}", vin);
-            return new VehicleInfo { Vin = vin, ErrorCode = "API_ERROR", ErrorText = ex.Message };
-        }
+            Vin = vin,
+            Year = ParseInt(GetValue(results, "Model Year")),
+            Make = GetValue(results, "Make"),
+            Model = GetValue(results, "Model"),
+            Trim = GetValue(results, "Trim"),
+            VehicleType = GetValue(results, "Vehicle Type"),
+            BodyClass = GetValue(results, "Body Class"),
+            DriveType = GetValue(results, "Drive Type"),
+            FuelType = GetValue(results, "Fuel Type - Primary"),
+            EngineSize = GetValue(results, "Displacement (L)"),
+            EngineCylinders = GetValue(results, "Engine Number of Cylinders"),
+            TransmissionStyle = GetValue(results, "Transmission Style"),
+            PlantCountry = GetValue(results, "Plant Country"),
+            ErrorCode = GetValue(results, "Error Code"),
+            ErrorText = GetValue(results, "Error Text")
+        };
+
+        _cache.Set(cacheKey, result, VinCacheTtl);
+        return result;
     }
 
     /// <inheritdoc />
@@ -239,24 +213,50 @@ public class NhtsaService : INhtsaService
             return cached;
         }
 
-        var encodedMake = HttpUtility.UrlEncode(make);
-        var encodedModel = HttpUtility.UrlEncode(model);
-        var url = $"{BaseUrl}/products/vehicle/makes/{encodedMake}/models/{encodedModel}/modelYears/{year}/investigations?format=json";
+        var encodedMake = Uri.EscapeDataString(make);
+        var encodedModel = Uri.EscapeDataString(model);
+        var url = $"{BaseUrl}/vehicles/byYmmt?data=investigations&productDetail=all&make={encodedMake}&model={encodedModel}&modelYear={year}";
 
         _logger.LogInformation("Fetching investigations for {Year} {Make} {Model}", year, make, model);
 
+        var response = await GetAsync<VehicleLookupResponse>(url, cancellationToken);
+        var vehicles = response?.Results ?? [];
+        var result = new InvestigationResponse
+        {
+            VehicleFound = vehicles.Count > 0,
+            Results = vehicles
+                .SelectMany(v => v.SafetyIssues?.Investigations ?? [])
+                .Where(i => string.IsNullOrEmpty(i.DateClosed))
+                .DistinctBy(i => i.ActionNumber)
+                .OrderByDescending(i => i.DateOpened, StringComparer.Ordinal)
+                .ToList()
+        };
+
+        _cache.Set(cacheKey, result, InvestigationCacheTtl);
+        return result;
+    }
+
+    /// <summary>
+    /// Fetches JSON from NHTSA. Throws when NHTSA is unavailable, so that an outage
+    /// is never reported to the user as "no recalls found".
+    /// </summary>
+    private async Task<T?> GetAsync<T>(string url, CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient.GetAsync(url, cancellationToken);
+
+        // NHTSA answers 400 with an empty result list when it has nothing for a vehicle
+        if (response.StatusCode != HttpStatusCode.BadRequest)
+        {
+            response.EnsureSuccessStatusCode();
+        }
+
         try
         {
-            var response = await _httpClient.GetFromJsonAsync<InvestigationResponse>(url, _jsonOptions, cancellationToken);
-            var result = response ?? new InvestigationResponse { Count = 0, Results = [] };
-
-            _cache.Set(cacheKey, result, InvestigationCacheTtl);
-            return result;
+            return await response.Content.ReadFromJsonAsync<T>(_jsonOptions, cancellationToken);
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
-            _logger.LogError(ex, "Error fetching investigations for {Year} {Make} {Model}", year, make, model);
-            return new InvestigationResponse { Count = 0, Results = [] };
+            throw new HttpRequestException("NHTSA returned an answer that could not be read.", ex);
         }
     }
 
