@@ -132,6 +132,8 @@ podman build --format docker -t clarissabot_web src/ClarissaBot.Web
 - Visitors are told apart by the `CF-Connecting-IP` header, so only accept traffic that comes through Cloudflare.
 - Both containers run without root and with a read-only file system. The web container needs a writable `/tmp` and `/etc/nginx/conf.d`.
 
+The bot first ran on Azure Container Apps with Azure OpenAI. That version, with its Bicep templates and deploy workflows, is kept in the history: [last Azure version](https://github.com/cameronrye/clarissabot/tree/0c23516f08be133d243ca42dad57c6ae60b2e5f2).
+
 ## Fine-Tuning (RFT)
 
 The `data/` directory contains training data and graders for Reinforcement Fine-Tuning on Azure OpenAI.
